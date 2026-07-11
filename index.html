@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>沼地釣り - Full Swamp</title>
+<style>
+    body, html {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+        font-family: 'Arial', sans-serif;
+        touch-action: none;
+    }
+    canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+    }
+    #ui {
+        position: absolute;
+        top: 15px;
+        left: 15px;
+        color: #fff;
+        text-shadow: 2px 2px 4px #000;
+        z-index: 100;
+        font-size: 18px;
+        pointer-events: none;
+    }
+    #basket {
+        position: absolute;
+        bottom: 20px;
+        right: 20px;
+        background: rgba(0,0,0,0.65);
+        padding: 12px 20px;
+        border-radius: 12px;
+        color: #fff;
+        font-size: 17px;
+        z-index: 100;
+        border: 2px solid #555;
+    }
+    #holdBar {
+        position: absolute;
+        bottom: 30px;
+        left: 50%;
+        transform: translateX(-50%);
+        width: 180px;
+        height: 8px;
+        background: #112;
+        border: 2px solid #164a26;
+        border-radius: 5px;
+        overflow: hidden;
+        display: none;
+        z-index: 150;
+    }
+    #holdProgress {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        width: 0%;
+        height: 100%;
+        background: linear-gradient(90deg, #04331c, #0c6b34, #16a34a);
+    }
+    #message {
+        position: absolute;
+        top: 70px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(0,0,0,0.8);
+        color: #0cf;
+        padding: 7px 30px;
+        border-radius: 14px;
+        font-size: 19px;
+        display: none;
+        z-index: 200;
+        text-align: center;
+        border: 3px solid #0cf;
+        white-space: nowrap;
+    }
+    #gameOver {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        background: rgba(0,0,0,0.85);
+        color: #7f4;
+        padding: 30px 55px;
+        border-radius: 20px;
+        font-size: 28px;
+        line-height: 1.6;
+        display: none;
+        z-index: 200;
+        text-align: center;
+        border: 4px solid #7f4;
+    }
+    button {
+        position: absolute;
+        top: 78px;
+        left: 15px;
+        padding: 5px 14px;
+        font-size: 12px;
+        background: #1e3c5c;
+        color: white;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        z-index: 150;
+    }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="ui">
+    <div>🌿 沼地釣り</div>
+    <div>スコア: <span id="score">0</span></div>
+</div>
+
+<div id="basket">🐟 魚籠: <span id="catchCount">0</span></div>
+
+<div id="holdBar">
+    <div id="holdProgress"></div>
+</div>
+
+<button onclick="restart()">リスタート</button>
+<div id="message"></div>
+<div id="gameOver"></div>
+
+<script>
+// 全画面沼地釣り（ホバー式アワセ・寒色統一・魚群追加版）
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const catchCountEl = document.getElementById('catchCount');
+const messageEl = document.getElementById('message');
+const gameOverEl = document.getElementById('gameOver');
+const holdBar = document.getElementById('holdBar');
+const holdProgressEl = document.getElementById('holdProgress');
+
+let width, height;
+function resize() {
+    width = canvas.width = window.innerWidth;
+    height = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+let score = 0;
+let catchCount = 0;
+let gameRunning = true;
+
+let fishList = [];
+let bubbles = [];
+let schools = [];
+
+// 魚の種類（寒色系に統一）
+// escapeIntensity: 狙われている間、マウスから逃げる強さ（0=逃げない）
+// catchMult: あたり判定の広さ（size に対する倍率）
+const fishTypes = [
+    { name: "小沼魚",   size: 22, hue: 190, points: 10,  holdTime: 900,  speed: 0.20, escapeIntensity: 0,    catchMult: 3.4 },
+    { name: "中沼魚",   size: 38, hue: 205, points: 25,  holdTime: 1700, speed: 0.24, escapeIntensity: 1.0,  catchMult: 2.8 },
+    { name: "大沼魚",   size: 56, hue: 222, points: 50,  holdTime: 2500, speed: 0.17, escapeIntensity: 1.3,  catchMult: 2.4 },
+    { name: "青沼魚",   size: 34, hue: 238, points: 35,  holdTime: 1600, speed: 0.27, escapeIntensity: 1.1,  catchMult: 3.0 },
+    { name: "巨大沼魚", size: 76, hue: 250, points: 90,  holdTime: 7000, speed: 0.13, escapeIntensity: 2.6,  catchMult: 1.3 },
+    { name: "古沼王",   size: 94, hue: 264, points: 150, holdTime: 9500, speed: 0.10, escapeIntensity: 3.3,  catchMult: 1.2 }
+];
+
+class Fish {
+    constructor(typeIndex) {
+        this.type = fishTypes[typeIndex];
+        this.isSchool = false;
+        this.reset();
+    }
+    reset() {
+        this.x = Math.random() * width;
+        this.y = height * 0.48 + Math.random() * (height * 0.45);
+        this.size = this.type.size;
+        this.baseSpeed = this.type.speed;
+        this.direction = Math.random() > 0.5 ? 1 : -1;
+        this.hue = this.type.hue;
+        this.escapeForce = 0;
+    }
+    update(mouseX, mouseY, isTarget) {
+        if (this.isSchool) {
+            // 魚群：常に群れの動きに追従するだけで、暴れることはない
+            this.x = this.school.x + this.offsetX + Math.sin(Date.now() / 450 + this.wobblePhase) * 4;
+            this.y = this.school.y + this.offsetY + Math.cos(Date.now() / 600 + this.wobblePhase) * 3;
+            return;
+        }
+
+        if (isTarget && this.type.escapeIntensity > 0) {
+            // 狙われている間はマウスから逃げるように移動する
+            const dx = this.x - mouseX;
+            const dy = this.y - mouseY;
+            const dist = Math.hypot(dx, dy) || 1;
+            const fleeSpeed = 0.85 * this.type.escapeIntensity;
+            this.x += (dx / dist) * fleeSpeed + (Math.random() - 0.5) * 1.1;
+            this.y += (dy / dist) * fleeSpeed * 0.55 + (Math.random() - 0.5) * 0.7;
+            this.y = Math.max(height * 0.5, Math.min(height * 0.88, this.y));
+            this.x = Math.max(30, Math.min(width - 30, this.x));
+        } else {
+            // 通常は狙われていてもいなくても常に泳ぎ続ける
+            this.x += this.baseSpeed * this.direction;
+            if (this.x < 40 || this.x > width - 40) this.direction *= -1;
+        }
+    }
+    draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        if (this.direction < 0) ctx.scale(-1, 1);
+
+        ctx.fillStyle = `hsl(${this.hue}, 60%, 42%)`;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, this.size, this.size * 0.48, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = `hsl(${this.hue}, 75%, 62%)`;
+        ctx.beginPath();
+        ctx.moveTo(-this.size * 0.6, 0);
+        ctx.lineTo(-this.size * 0.1, -this.size * 0.65);
+        ctx.lineTo(this.size * 0.3, -8);
+        ctx.fill();
+
+        ctx.fillStyle = '#000';
+        ctx.beginPath();
+        ctx.arc(this.size * 0.38, -6, Math.max(2, this.size * 0.09), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+let mouseX = width / 2;
+let mouseY = height / 2;
+
+let currentTargetFish = null;
+let holdRatio = 0; // 0〜1
+let lastFrameTime = performance.now();
+let isPointerDown = false;
+
+function createSchools() {
+    schools = [];
+    const schoolHues = [188, 200, 214];
+    const schoolCount = 3;
+    const perSchool = 10;
+
+    for (let s = 0; s < schoolCount; s++) {
+        const school = {
+            x: width * (0.2 + s * 0.3),
+            y: height * (0.55 + Math.random() * 0.25),
+            dir: Math.random() > 0.5 ? 1 : -1,
+            speed: 0.35 + Math.random() * 0.15,
+            hue: schoolHues[s % schoolHues.length]
+        };
+        schools.push(school);
+
+        for (let i = 0; i < perSchool; i++) {
+            const f = new Fish(0);
+            f.isSchool = true;
+            f.school = school;
+            f.size = 8 + Math.random() * 4;
+            f.hue = school.hue + (Math.random() * 10 - 5);
+            f.offsetX = (Math.random() - 0.5) * 70;
+            f.offsetY = (Math.random() - 0.5) * 36;
+            f.wobblePhase = Math.random() * Math.PI * 2;
+            f.direction = Math.random() > 0.5 ? 1 : -1;
+            f.type = {
+                name: "小群魚",
+                size: f.size,
+                hue: f.hue,
+                points: 5,
+                holdTime: 500,
+                escapeIntensity: 0,
+                catchMult: 5.0
+            };
+            f.x = school.x + f.offsetX;
+            f.y = school.y + f.offsetY;
+            fishList.push(f);
+        }
+    }
+}
+
+function init() {
+    fishList = [];
+    for (let i = 0; i < 9; i++) {
+        fishList.push(new Fish(Math.floor(Math.random() * fishTypes.length)));
+    }
+    createSchools();
+    bubbles = [];
+    score = 0;
+    catchCount = 0;
+    currentTargetFish = null;
+    holdRatio = 0;
+    holdBar.style.display = 'none';
+    messageEl.style.display = 'none';
+    gameOverEl.style.display = 'none';
+    updateUI();
+}
+
+function updateUI() {
+    scoreEl.textContent = score;
+    catchCountEl.textContent = catchCount;
+}
+
+function drawFullSwamp() {
+    const grad = ctx.createLinearGradient(0, 0, 0, height);
+    grad.addColorStop(0, '#0f1f1a');
+    grad.addColorStop(0.5, '#1a3328');
+    grad.addColorStop(1, '#0a1a14');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.fillStyle = '#2a211b';
+    ctx.fillRect(0, height * 0.89, width, height);
+
+    ctx.strokeStyle = '#1f3a24';
+    ctx.lineWidth = 10;
+    for (let i = 0; i < 48; i++) {
+        const x = (i * 41) % (width + 80) - 20;
+        const sway = Math.sin(Date.now() / 420 + i) * 5;
+        const h = 160 + (i % 6) * 38;
+        ctx.beginPath();
+        ctx.moveTo(x, height * 0.92);
+        ctx.quadraticCurveTo(x + sway, height * 0.65, x + sway * 0.3, height * 0.92 - h);
+        ctx.stroke();
+    }
+}
+
+function updateBubbles() {
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+        bubbles[i].y -= 1.8;
+        bubbles[i].life--;
+        if (bubbles[i].life <= 0 || bubbles[i].y < height / 3) bubbles.splice(i, 1);
+    }
+}
+
+function drawBubbles() {
+    ctx.fillStyle = 'rgba(180,225,255,0.7)';
+    for (let b of bubbles) {
+        ctx.globalAlpha = b.life / 45;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+}
+
+function catchRadiusFor(fish) {
+    const mult = fish.type.catchMult || 3.0;
+    return fish.size * mult;
+}
+
+function catchFish(fish) {
+    score += fish.type.points;
+    catchCount++;
+    updateUI();
+
+    for (let i = 0; i < 22; i++) {
+        bubbles.push({
+            x: fish.x + Math.random() * 60 - 30,
+            y: fish.y + 30,
+            size: 3 + Math.random() * 5.5,
+            life: 55
+        });
+    }
+
+    messageEl.textContent = `🎣 ${fish.type.name} +${fish.type.points}pt！`;
+    messageEl.style.display = 'block';
+    setTimeout(() => messageEl.style.display = 'none', 1300);
+
+    // 釣れた魚は沼からいなくなる（復活しない）
+    const idx = fishList.indexOf(fish);
+    if (idx > -1) fishList.splice(idx, 1);
+
+    resetHold();
+
+    if (fishList.length === 0) {
+        endGame();
+    }
+}
+
+function endGame() {
+    gameRunning = false;
+    holdBar.style.display = 'none';
+    messageEl.style.display = 'none';
+    gameOverEl.innerHTML = `🌊 沼は空になりました<br>最終スコア: ${score}　（${catchCount}匹）`;
+    gameOverEl.style.display = 'block';
+}
+
+function resetHold() {
+    currentTargetFish = null;
+    holdRatio = 0;
+    holdBar.style.display = 'none';
+    holdProgressEl.style.width = '0%';
+}
+
+function handleHoldLogic(dt) {
+    // 左クリック（またはタッチ）を押している間だけゲージが動く。
+    // ポインタを合わせているだけでは無反応。
+    if (!isPointerDown) return;
+
+    if (currentTargetFish) {
+        const dx = currentTargetFish.x - mouseX;
+        const dy = currentTargetFish.y - mouseY;
+        const dist = Math.hypot(dx, dy);
+        const radius = catchRadiusFor(currentTargetFish);
+
+        if (dist > radius) {
+            // ポインタのエリアから魚が出た＝釣り逃し
+            resetHold();
+        } else {
+            holdRatio = Math.min(1, holdRatio + dt / currentTargetFish.type.holdTime);
+            holdProgressEl.style.width = (holdRatio * 100) + '%';
+            if (holdRatio >= 1) {
+                catchFish(currentTargetFish);
+            }
+        }
+    } else {
+        let nearest = null;
+        let nearestDist = Infinity;
+        for (const fish of fishList) {
+            const dx = fish.x - mouseX;
+            const dy = fish.y - mouseY;
+            const dist = Math.hypot(dx, dy);
+            const radius = catchRadiusFor(fish);
+            if (dist < radius && dist < nearestDist) {
+                nearest = fish;
+                nearestDist = dist;
+            }
+        }
+        if (nearest) {
+            currentTargetFish = nearest;
+            holdRatio = 0;
+            holdBar.style.display = 'block';
+            holdProgressEl.style.width = '0%';
+        }
+    }
+}
+
+function gameLoop(now) {
+    if (!gameRunning) return;
+    const dt = now - lastFrameTime;
+    lastFrameTime = now;
+
+    ctx.clearRect(0, 0, width, height);
+    drawFullSwamp();
+
+    for (const school of schools) {
+        school.x += school.speed * school.dir;
+        if (school.x < 60 || school.x > width - 60) school.dir *= -1;
+    }
+
+    for (let fish of fishList) {
+        const isTarget = (fish === currentTargetFish);
+        fish.update(mouseX, mouseY, isTarget);
+        fish.draw();
+    }
+
+    updateBubbles();
+    drawBubbles();
+
+    handleHoldLogic(dt);
+
+    if (Math.random() < 0.06) {
+        bubbles.push({
+            x: Math.random() * width,
+            y: height * 0.55 + Math.random() * height * 0.4,
+            size: 2.5 + Math.random() * 5,
+            life: 45
+        });
+    }
+
+    requestAnimationFrame(gameLoop);
+}
+
+// 操作（左クリック／タッチを長押ししている間だけゲージが貯まる）
+function updatePointerPos(e) {
+    const rect = canvas.getBoundingClientRect();
+    mouseX = e.clientX - rect.left;
+    mouseY = e.clientY - rect.top;
+}
+
+function handlePointerMove(e) {
+    updatePointerPos(e);
+}
+
+function handlePointerDown(e) {
+    updatePointerPos(e);
+    isPointerDown = true;
+}
+
+function handlePointerUp() {
+    isPointerDown = false;
+    resetHold();
+}
+
+canvas.addEventListener('mousedown', e => {
+    if (e.button !== 0) return; // 左クリックのみ
+    handlePointerDown(e);
+});
+canvas.addEventListener('mousemove', handlePointerMove);
+canvas.addEventListener('mouseup', handlePointerUp);
+canvas.addEventListener('mouseleave', handlePointerUp);
+
+canvas.addEventListener('touchstart', e => {
+    handlePointerDown(e.touches[0]);
+    e.preventDefault();
+}, { passive: false });
+
+canvas.addEventListener('touchmove', e => {
+    handlePointerMove(e.touches[0]);
+    e.preventDefault();
+}, { passive: false });
+
+canvas.addEventListener('touchend', e => {
+    handlePointerUp();
+    e.preventDefault();
+}, { passive: false });
+canvas.addEventListener('touchcancel', handlePointerUp);
+
+function restart() {
+    messageEl.style.display = 'none';
+    gameRunning = true;
+    isPointerDown = false;
+    init();
+    lastFrameTime = performance.now();
+    requestAnimationFrame(gameLoop);
+}
+
+init();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
